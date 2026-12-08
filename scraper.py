@@ -41,17 +41,6 @@ async def fetch(client, url, sem, retries=4):
                 await asyncio.sleep(2 ** attempt + random.random())
 
 
-async def list_pages(client, sem, max_pages):
-    urls, url = [], urljoin(BASE, "catalogue/page-1.html")
-    while url and len(urls) < max_pages:
-        soup = BeautifulSoup(await fetch(client, url, sem), "html.parser")
-        urls += [urljoin(url, a["href"]) for a in soup.select("article.product_pod h3 a")]
-        nxt = soup.select_one("li.next a")
-        url = urljoin(url, nxt["href"]) if nxt else None
-        max_pages -= 0  # pages counted by loop below
-    return urls
-
-
 async def parse_book(client, url, sem):
     s = BeautifulSoup(await fetch(client, url, sem), "html.parser")
     return Book(
@@ -65,11 +54,11 @@ async def parse_book(client, url, sem):
 
 
 async def run(pages, concurrency):
-    rp = RobotFileParser(urljoin(BASE, "robots.txt"))
+    rp, robots_ok = RobotFileParser(urljoin(BASE, "robots.txt")), True
     try:
         rp.read()
     except Exception:
-        pass
+        robots_ok = False  # robots.txt unreachable -> don't filter
     sem = asyncio.Semaphore(concurrency)
     async with httpx.AsyncClient(headers={"User-Agent": UA}, timeout=20, follow_redirects=True) as client:
         links, url, n = [], urljoin(BASE, "catalogue/page-1.html"), 0
@@ -78,7 +67,7 @@ async def run(pages, concurrency):
             links += [urljoin(url, a["href"]) for a in soup.select("article.product_pod h3 a")]
             nxt = soup.select_one("li.next a")
             url, n = (urljoin(url, nxt["href"]) if nxt else None), n + 1
-        links = [u for u in links if rp.can_fetch(UA, u) or not rp.default_entry]
+        links = [u for u in links if not robots_ok or rp.can_fetch(UA, u)]
         print(f"Found {len(links)} books on {n} pages, scraping details...")
         return await asyncio.gather(*(parse_book(client, u, sem) for u in links))
 
